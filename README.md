@@ -7,31 +7,35 @@ Es una **PWA** (app web instalable): no necesita Mac ni App Store. Se abre en Sa
 ## Qué hace
 
 - 🎙️ Grabar (con pausa, respaldo cada 5 s por si la app se cierra) o importar un audio.
-- 📝 Transcripción en español con hablantes separados (AssemblyAI).
-- 🧠 Resumen, puntos clave, tareas, "quién dijo qué" y ánimo (Claude).
+- 📝 Transcripción en español con hablantes separados (Gemini Transcribe, gratis).
+- 🧠 Resumen, puntos clave, tareas, "quién dijo qué" y ánimo (Gemini Flash, gratis).
 - 🏷️ Renombrar "Hablante A/B" por nombres reales.
 - 📄 PDF con resumen, puntos clave, quién dijo qué y transcripción completa.
 - 📋 "Copiar para Notion": copia la nota en Markdown para pegarla en Notion.
 - 💬 Preguntar sobre todas tus notas o una en concreto.
 
-## Claves necesarias
+## Clave necesaria (gratis)
 
-Se introducen en la app (⚙︎ Ajustes) y se guardan solo en el iPhone.
+Una sola clave de **Gemini** en el plan gratuito, sin tarjeta ni facturación:
 
-1. **AssemblyAI** → https://www.assemblyai.com (cuenta gratuita con crédito inicial). Copia la API key del panel.
-2. **Claude** → https://console.anthropic.com → API Keys. Requiere añadir saldo.
+1. Abrir https://aistudio.google.com/apikey e iniciar sesión con Google.
+2. Aceptar los términos y tocar **Create API key**.
+3. No activar la facturación. Pegar la clave en la app (⚙︎ Ajustes).
+
+Límites del plan gratis (documentación oficial de Google, dic. 2026): `gemini-transcribe-1` admite 30 peticiones por minuto y 300 al día; los hablantes se separan en trozos de hasta 15 minutos, así que Noticat parte las grabaciones largas en trozos de 14 minutos. En el plan gratuito Google puede usar el contenido para mejorar sus productos.
 
 ## Instalar en el iPhone
 
 1. Publicar esta carpeta en un hosting HTTPS (GitHub Pages, Netlify o Cloudflare Pages). El micrófono solo funciona con HTTPS.
 2. Abrir la URL en **Safari** del iPhone.
 3. Botón Compartir → **Añadir a pantalla de inicio**.
-4. Abrir Noticat desde el icono, ir a ⚙︎ y pegar las claves.
+4. Abrir Noticat desde el icono, ir a ⚙︎ y pegar la clave de Gemini.
 
 ## Limitaciones del prototipo
 
 - iOS pausa el micrófono si bloqueas el teléfono o cambias de app: deja Noticat abierta mientras grabas.
 - El ánimo se deduce del texto, no del tono de voz.
+- En grabaciones de más de 14 minutos, la IA une los hablantes de cada trozo por contexto; puede equivocarse. Puedes renombrarlos a mano.
 - La cámara para ayudar a identificar hablantes queda para una versión siguiente.
 
 ## Estructura
@@ -40,7 +44,7 @@ Se introducen en la app (⚙︎ Ajustes) y se guardan solo en el iPhone.
 index.html            pantalla principal
 styles.css            tema gatuno naranja y blanco
 js/db.js              almacenamiento local (IndexedDB)
-js/ai.js              AssemblyAI + Claude
+js/ai.js              Gemini (transcripción, resumen, preguntas)
 js/pdf.js             PDF y Markdown
 js/app.js             pantallas y grabadora
 sw.js                 funcionamiento sin conexión

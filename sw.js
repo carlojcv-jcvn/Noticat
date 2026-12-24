@@ -1,5 +1,5 @@
 // Service worker: permite abrir Noticat sin conexión (grabar funciona offline; transcribir necesita internet).
-const CACHE = 'noticat-v1';
+const CACHE = 'noticat-v2';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/db.js', 'js/ai.js', 'js/pdf.js', 'js/app.js', 'vendor/jspdf.umd.min.js',

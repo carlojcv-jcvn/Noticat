@@ -54,12 +54,12 @@ $('#brand').addEventListener('click', () => go('home'));
 async function renderHome() {
   const notes = await DB.allNotes();
   const s = Settings.get();
-  const needsKeys = !s.aaiKey || !s.claudeKey;
+  const needsKeys = !s.geminiKey;
   const pending = await DB.getChunks();
 
   let html = '';
   if (needsKeys) {
-    html += `<div class="notice" style="margin-bottom:12px">🐱 Miau. Para transcribir y resumir necesito tus claves de AssemblyAI y Claude.
+    html += `<div class="notice" style="margin-bottom:12px">🐱 Miau. Para transcribir y resumir necesito tu clave gratuita de Gemini.
       <div style="margin-top:8px"><button class="btn secondary" id="go-settings">Abrir ajustes</button></div></div>`;
   }
   if (pending.length && !Recorder.active) {
@@ -245,8 +245,6 @@ function renderRecord() {
     <div class="muted">${R.active ? (R.paused ? '⏸ En pausa' : '<span class="rec-dot"></span>Grabando… el gato escucha') : '¿Qué vas a grabar?'}</div>
     <canvas class="wave"></canvas>
     <div class="type-pills">${pills}</div>
-    ${R.active ? '' : `<label class="field" style="max-width:260px;margin:0 auto"><span>¿Cuántas personas hablan? (opcional)</span>
-      <select id="speakers"><option value="0">No sé / automático</option>${[2,3,4,5,6,7,8].map(n => `<option value="${n}" ${R.speakers == n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`}
     <div class="rec-controls">
       ${R.active ? `<button class="small-round" id="pause">${R.paused ? '▶︎' : '⏸'}</button>` : ''}
       <button class="big-rec ${R.active ? 'stop' : ''}" id="rec">${R.active ? '■' : '🎙️'}</button>
@@ -255,7 +253,6 @@ function renderRecord() {
     <p class="muted" style="margin-top:22px;font-size:13px">Consejo: deja la pantalla encendida y Noticat abierta mientras grabas. iPhone pausa el micrófono si cambias de app o bloqueas el teléfono.</p>
   </div>`;
   view.querySelectorAll('.pill').forEach(p => p.addEventListener('click', () => { R.kind = p.dataset.kind; renderRecord(); }));
-  $('#speakers')?.addEventListener('change', e => (R.speakers = +e.target.value));
   $('#rec').addEventListener('click', async () => {
     if (!R.active) { if (await R.start()) renderRecord(); return; }
     const res = await R.stop();
@@ -285,19 +282,26 @@ async function process(id, { onlyAnalysis = false } = {}) {
     if (!onlyAnalysis || !note.transcript) {
       note.status = 'transcribiendo'; note.error = null; await DB.saveNote(note); refresh();
       const blob = await DB.getAudio(id);
-      const tr = await AI.transcribe(blob, { speakers: note.speakers, onStatus: s => { jobs[id] = s; updateJobStatus(id); } });
+      const tr = await AI.transcribe(blob, { duration: note.duration, mime: note.mime || blob.type, onStatus: s => { jobs[id] = s; updateJobStatus(id); } });
       note = await DB.getNote(id);
-      note.transcript = { utterances: tr.utterances, text: tr.text };
-      if (tr.duration) note.duration = tr.duration;
+      note.transcript = { utterances: tr.utterances, text: tr.text, multipart: tr.multipart, noDiarization: tr.noDiarization };
+      note.speakerNames = {}; note.suggestedNames = {};
       await DB.saveNote(note);
     }
     note.status = 'analizando'; await DB.saveNote(note);
     jobs[id] = 'Resumiendo y leyendo el ánimo…'; refresh();
     const analysis = await AI.analyze(note);
     note = await DB.getNote(id);
+    // Audios largos: unificar las letras de hablantes de cada parte.
+    const mapa = analysis.mapa_hablantes;
+    if (note.transcript?.multipart && mapa && typeof mapa === 'object') {
+      note.transcript.utterances = note.transcript.utterances.map(u => ({ ...u, speaker: String(mapa[u.speaker] || u.speaker).toUpperCase().slice(0, 1) }));
+      note.transcript.multipart = false;
+      delete analysis.mapa_hablantes;
+    }
     note.analysis = analysis;
     if (analysis.titulo && !note.titleEdited) note.title = analysis.titulo;
-    // Nombres sugeridos por Claude (solo si no los pusiste tú)
+    // Nombres sugeridos por Gemini (solo si no los pusiste tú)
     for (const h of analysis.por_hablante || []) {
       if (h.nombre_sugerido && !note.speakerNames?.[h.hablante]) {
         note.suggestedNames = { ...(note.suggestedNames || {}), [h.hablante]: h.nombre_sugerido };
@@ -501,32 +505,31 @@ function renderSettings() {
   const s = Settings.get();
   view.innerHTML = `<h2 style="margin-top:0">Ajustes</h2>
     <div class="card">
-      <h3>🎧 AssemblyAI (transcripción + quién habla)</h3>
-      <p class="muted">Crea una cuenta en assemblyai.com y copia tu API key del panel.</p>
-      <label class="field"><span>Clave de AssemblyAI</span><input type="password" id="aai" value="${esc(s.aaiKey || '')}" autocomplete="off"></label>
-    </div>
-    <div class="card">
-      <h3>🧠 Claude (resumen, ánimo y preguntas)</h3>
-      <p class="muted">Crea una clave en console.anthropic.com › API Keys.</p>
-      <label class="field"><span>Clave de Claude</span><input type="password" id="claude" value="${esc(s.claudeKey || '')}" autocomplete="off"></label>
-      <label class="field"><span>Modelo</span><select id="model">
-        <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (recomendado)</option>
-        <option value="claude-opus-5-5">Claude Opus 5.5 (más fino, más caro)</option>
-        <option value="claude-haiku-5-5">Claude Haiku 5.5 (rápido y barato)</option>
+      <h3>✨ Gemini (gratis): transcribe, separa quién habla, resume y responde</h3>
+      <ol class="points muted" style="font-size:14px">
+        <li>Abre <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> e inicia sesión con tu cuenta de Google.</li>
+        <li>Acepta los términos y toca <b>Create API key</b> (o copia la que ya aparece).</li>
+        <li>No actives la facturación ("billing"): así se queda en el plan gratuito y nunca cobra.</li>
+        <li>Pega la clave aquí abajo y toca <b>Probar clave</b>.</li>
+      </ol>
+      <label class="field"><span>Clave de Gemini</span><input type="password" id="gemini" value="${esc(s.geminiKey || '')}" autocomplete="off"></label>
+      <label class="field"><span>Modelo para resúmenes y preguntas</span><select id="model">
+        <option value="gemini-3.8-flash">Gemini 3.8 Flash (recomendado)</option>
+        <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (más rápido)</option>
       </select></label>
     </div>
-    <div class="row"><button class="btn block" id="save">Guardar</button><button class="btn secondary block" id="test">Probar claves</button></div>
+    <div class="row"><button class="btn block" id="save">Guardar</button><button class="btn secondary block" id="test">Probar clave</button></div>
     <p class="muted" id="test-res"></p>
-    <div class="notice" style="margin-top:12px">🔒 Las claves y tus notas se guardan solo en este iPhone. El audio se envía a AssemblyAI para transcribir y el texto a Claude para resumir.</div>
+    <div class="notice" style="margin-top:12px">🔒 Tu clave y tus notas se guardan solo en este iPhone. Para transcribir y resumir, el audio y el texto se envían a Gemini. En el plan gratuito Google puede usar ese contenido para mejorar sus productos: evita grabar información confidencial.<br><br>Límite gratuito: unas 300 transcripciones al día (cada trozo de 14 min cuenta como una).</div>
     <p class="muted" style="text-align:center;margin-top:20px">Noticat 0.1 · prototipo 🐾</p>`;
-  $('#model').value = s.model || AI.DEFAULT_MODEL;
-  const save = () => Settings.set({ aaiKey: $('#aai').value.trim(), claudeKey: $('#claude').value.trim(), model: $('#model').value });
+  $('#model').value = s.geminiModel || AI.DEFAULT_MODEL;
+  const save = () => Settings.set({ geminiKey: $('#gemini').value.trim(), geminiModel: $('#model').value });
   $('#save').addEventListener('click', () => { save(); toast('Guardado 😺'); });
   $('#test').addEventListener('click', async () => {
     save(); $('#test-res').textContent = 'Probando…';
     const r = await AI.testKeys();
     const fmt = v => v === 'ok' ? '✅' : v === 'falta' ? '— falta' : '❌ ' + v;
-    $('#test-res').textContent = `AssemblyAI: ${fmt(r.aai)}   ·   Claude: ${fmt(r.claude)}`;
+    $('#test-res').textContent = `Gemini: ${fmt(r.gemini)}`;
   });
 }
 
