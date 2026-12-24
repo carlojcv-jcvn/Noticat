@@ -282,15 +282,21 @@ async function process(id, { onlyAnalysis = false } = {}) {
     if (!onlyAnalysis || !note.transcript) {
       note.status = 'transcribiendo'; note.error = null; await DB.saveNote(note); refresh();
       const blob = await DB.getAudio(id);
-      const tr = await AI.transcribe(blob, { duration: note.duration, mime: note.mime || blob.type, onStatus: s => { jobs[id] = s; updateJobStatus(id); } });
+      const status = s => { jobs[id] = s; updateJobStatus(id); };
+      const tr = await AI.transcribe(blob, {
+        duration: note.duration, mime: note.mime || blob.type, onStatus: status,
+        doneParts: note.partialParts || {},
+        onPart: async (n, r) => { const cur = await DB.getNote(id); cur.partialParts = { ...(cur.partialParts || {}), [n]: r }; await DB.saveNote(cur); },
+      });
       note = await DB.getNote(id);
       note.transcript = { utterances: tr.utterances, text: tr.text, multipart: tr.multipart, noDiarization: tr.noDiarization };
+      delete note.partialParts;
       note.speakerNames = {}; note.suggestedNames = {};
       await DB.saveNote(note);
     }
     note.status = 'analizando'; await DB.saveNote(note);
     jobs[id] = 'Resumiendo y leyendo el ánimo…'; refresh();
-    const analysis = await AI.analyze(note);
+    const analysis = await AI.analyze(note, { onStatus: s => { jobs[id] = s; updateJobStatus(id); } });
     note = await DB.getNote(id);
     // Audios largos: unificar las letras de hablantes de cada parte.
     const mapa = analysis.mapa_hablantes;
@@ -314,8 +320,11 @@ async function process(id, { onlyAnalysis = false } = {}) {
     console.error(e);
     note = await DB.getNote(id);
     note.status = 'error'; note.error = e.message;
+    note.errorStep = note.transcript ? 'resumen' : 'transcripción';
+    // Errores temporales: se reintenta solo la próxima vez que abras Noticat.
+    note.retryLater = [500, 502, 503, 504, 'net'].includes(e.status) || (e.status === 429 && !/hoy/.test(e.message));
     await DB.saveNote(note);
-    toast('Algo falló 😿 ' + e.message, 5000);
+    toast('😿 ' + e.message, 6000);
   } finally {
     delete jobs[id];
     refresh();
@@ -339,8 +348,9 @@ async function renderNote(id) {
     body += `<div class="card"><b>🐾 Trabajando…</b><div class="progress"><div></div></div><div class="muted" id="job-status">${esc(jobs[id])}</div>
       <div class="muted" style="font-size:12px;margin-top:6px">Puedes salir de esta pantalla, pero deja Noticat abierta.</div></div>`;
   } else if (note.status === 'error') {
-    body += `<div class="card"><b>😿 No pude procesarla</b><p class="muted">${esc(note.error)}</p>
-      <button class="btn" id="retry">Reintentar</button></div>`;
+    body += `<div class="card"><b>😿 Falló ${note.transcript ? 'el resumen' : 'la transcripción'}</b><p class="muted">${esc(note.error)}</p>
+      <p class="muted" style="font-size:13px">La grabación está guardada${note.transcript ? ' y la transcripción también: solo se rehará el resumen' : ''}${note.partialParts ? ` (ya hay ${Object.keys(note.partialParts).length} parte(s) transcritas que no se repiten)` : ''}.</p>
+      <button class="btn" id="retry">🐾 Reintentar</button></div>`;
   } else if (note.status === 'grabada' || (note.status !== 'lista' && !jobs[id])) {
     body += `<div class="card"><b>Grabación sin procesar</b><p class="muted">Transcribe, identifica quién habla y resume.</p>
       <button class="btn" id="retry">🐾 Procesar ahora</button></div>`;
@@ -419,7 +429,7 @@ async function renderNote(id) {
 
   view.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { current.tab = b.dataset.tab; renderNote(id); }));
   view.querySelectorAll('[data-seek]').forEach(el => el.addEventListener('click', () => { const p = $('#player'); p.currentTime = +el.dataset.seek / 1000; p.play(); }));
-  $('#retry')?.addEventListener('click', () => process(id));
+  $('#retry')?.addEventListener('click', () => process(id, { onlyAnalysis: !!note.transcript }));
   $('#reanalyze')?.addEventListener('click', () => process(id, { onlyAnalysis: true }));
   $('#retranscribe').addEventListener('click', () => { if (confirm('¿Volver a transcribir desde el audio?')) process(id); });
   $('#delete').addEventListener('click', async () => { if (confirm('¿Eliminar esta nota y su audio?')) { await DB.deleteNote(id); go('home'); } });
@@ -537,3 +547,12 @@ function renderSettings() {
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 navigator.storage?.persist?.();
 go('home');
+// Reintento automático de notas que fallaron por saturación o sin conexión.
+setTimeout(async () => {
+  for (const n of await DB.allNotes()) {
+    if (n.status === 'error' && n.retryLater && AI.hasKey()) {
+      const fresh = await DB.getNote(n.id); fresh.retryLater = false; await DB.saveNote(fresh);
+      process(n.id, { onlyAnalysis: !!n.transcript });
+    }
+  }
+}, 1500);

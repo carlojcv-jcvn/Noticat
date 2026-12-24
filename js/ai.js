@@ -3,7 +3,7 @@
 // - gemini-3.8-flash: resumen, puntos clave, ánimo y preguntas sobre tus notas.
 const AI = (() => {
   const BASE = 'https://generativelanguage.googleapis.com/v1beta';
-  const TRANSCRIBE_MODEL = 'gemini-transcribe-1';
+  const TRANSCRIBE_MODELS = ['gemini-transcribe-1', 'gemini-3.5-transcribe']; // el segundo es de respaldo, también gratis
   const DEFAULT_MODEL = 'gemini-3.8-flash';
   const CHUNK_SECONDS = 14 * 60; // la diarización admite hasta 15 min por petición
   const MAX_INLINE_BYTES = 70 * 1024 * 1024; // límite de 100 MB por petición, contando base64
@@ -14,28 +14,54 @@ const AI = (() => {
   }
   const hasKey = () => !!keys().gemini;
 
-  async function gem(path, { method = 'POST', body } = {}, retry = true) {
+  const sleep = ms => new Promise(res => setTimeout(res, ms));
+  const TRANSIENT = [500, 502, 503, 504];
+  const WAITS = [3000, 8000, 20000, 45000]; // esperas crecientes entre reintentos
+
+  // Error con un mensaje claro en español para Carlo.
+  function friendly(status, raw) {
+    const m = String(raw || '');
+    let msg;
+    if (status === 'net') msg = 'No hay conexión a internet (o se cortó). Revisa la conexión y toca Reintentar.';
+    else if (TRANSIENT.includes(status)) msg = 'Gemini está saturado en este momento. Es algo temporal de Google: toca Reintentar en unos minutos.';
+    else if (status === 429 && /day|daily|PerDay/i.test(m)) msg = 'Se acabó el cupo gratis de Gemini por hoy. Se renueva cada día: inténtalo mañana.';
+    else if (status === 429) msg = 'Demasiadas peticiones seguidas al plan gratis de Gemini. Espera un minuto y toca Reintentar.';
+    else if (status === 400 && /api key/i.test(m)) msg = 'La clave de Gemini no es válida. Revísala en Ajustes ⚙︎.';
+    else if (status === 401 || status === 403) msg = 'Gemini rechazó la clave. Revísala en Ajustes ⚙︎ (si es nueva, espera un minuto).';
+    else msg = `Gemini no pudo con esta petición (${status}).`;
+    const e = new Error(msg);
+    e.status = status; e.detail = m;
+    return e;
+  }
+
+  async function gem(path, { method = 'POST', body, onStatus } = {}) {
     const { gemini } = keys();
     if (!gemini) throw new Error('Falta la clave de Gemini (Ajustes ⚙︎).');
-    const r = await fetch(`${BASE}/${path}`, {
-      method,
-      headers: { 'x-goog-api-key': gemini, ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    if (r.status === 429 && retry) {
-      // Límite por minuto del plan gratis: esperar y reintentar una vez.
-      await new Promise(res => setTimeout(res, 65000));
-      return gem(path, { method, body }, false);
+    const payload = body ? JSON.stringify(body) : undefined;
+    for (let attempt = 0; ; attempt++) {
+      let r, data;
+      try {
+        r = await fetch(`${BASE}/${path}`, {
+          method,
+          headers: { 'x-goog-api-key': gemini, ...(body ? { 'content-type': 'application/json' } : {}) },
+          body: payload,
+        });
+        data = await r.json().catch(() => ({}));
+      } catch (netErr) {
+        if (attempt < WAITS.length) { onStatus?.('Sin conexión, reintentando…'); await sleep(WAITS[attempt]); continue; }
+        throw friendly('net', netErr.message);
+      }
+      if (r.ok) return data;
+      const raw = data?.error?.message || `HTTP ${r.status}`;
+      const perMinute = r.status === 429 && !/day|daily|PerDay/i.test(raw + JSON.stringify(data?.error?.details || ''));
+      if ((TRANSIENT.includes(r.status) || perMinute) && attempt < WAITS.length) {
+        const wait = perMinute ? 62000 : WAITS[attempt];
+        onStatus?.(`Gemini está ocupado, reintento ${attempt + 1} de ${WAITS.length} en ${Math.round(wait / 1000)} s…`);
+        await sleep(wait);
+        continue;
+      }
+      throw friendly(r.status, raw + ' ' + JSON.stringify(data?.error?.details || ''));
     }
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      const msg = data?.error?.message || `HTTP ${r.status}`;
-      if (r.status === 429) throw new Error('Se alcanzó el límite gratuito de Gemini (por minuto o por día). Inténtalo más tarde. (' + msg + ')');
-      const e = new Error(`Gemini (${r.status}): ${msg}`);
-      e.status = r.status;
-      throw e;
-    }
-    return data;
   }
 
   // ---------- Utilidades de audio ----------
@@ -141,35 +167,41 @@ const AI = (() => {
     return { utts, text: fullText };
   }
 
-  async function transcribeOne(blob, mime, { diarize = true, words = true } = {}) {
+  async function transcribeOne(blob, mime, { diarize = true, words = true, onStatus } = {}) {
     if (blob.size > MAX_INLINE_BYTES) throw new Error('El audio es demasiado grande para enviarlo de una vez.');
     const data64 = await blobToBase64(blob);
     const mode = { type: 'verbatim' };
     if (diarize) mode.diarization_mode = 'speaker';
     if (words) mode.timestamp_granularities = ['word'];
-    const body = {
-      model: TRANSCRIBE_MODEL,
-      input: [{ type: 'audio', data: data64, mime_type: mime }],
-      generation_config: { transcription_config: { language_codes: ['es'], mode } },
-    };
-    try {
-      return parseTranscription(await gem('interactions', { body }));
-    } catch (e) {
-      // Si no acepta tiempos por palabra junto con hablantes, se pide sin tiempos.
-      if (words && e.status === 400) return transcribeOne(blob, mime, { diarize, words: false });
-      throw e;
+    let firstErr;
+    for (const model of TRANSCRIBE_MODELS) {
+      const body = {
+        model,
+        input: [{ type: 'audio', data: data64, mime_type: mime }],
+        generation_config: { transcription_config: { language_codes: ['es'], mode } },
+      };
+      try {
+        return parseTranscription(await gem('interactions', { body, onStatus }));
+      } catch (e) {
+        // Si no acepta tiempos por palabra junto con hablantes, se pide sin tiempos.
+        if (words && e.status === 400 && !/clave/.test(e.message)) return transcribeOne(blob, mime, { diarize, words: false, onStatus });
+        firstErr = firstErr || e;
+        if (![...TRANSIENT, 404, 429].includes(e.status)) throw e; // cada modelo tiene su propio cupo gratis
+        onStatus?.('El modelo principal sigue saturado, probando con el de respaldo…');
+      }
     }
+    throw firstErr;
   }
 
   const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-  async function transcribe(blob, { duration = 0, mime, onStatus } = {}) {
+  async function transcribe(blob, { duration = 0, mime, onStatus, doneParts = {}, onPart } = {}) {
     const type = apiMime(mime || blob.type);
 
     // Corta (o duración desconocida y archivo pequeño): una sola petición con hablantes.
     if ((duration && duration <= CHUNK_SECONDS + 45) || (!duration && blob.size < 6e6)) {
       onStatus?.('Transcribiendo en español…');
-      const r = await transcribeOne(blob, type);
+      const r = await transcribeOne(blob, type, { onStatus });
       const map = {};
       const utterances = r.utts.map(u => {
         if (!map[u.speaker]) map[u.speaker] = LETTERS[Object.keys(map).length % 26];
@@ -186,7 +218,7 @@ const AI = (() => {
     if (!decoded) {
       // No se pudo partir: transcribe todo de una vez, sin separar hablantes.
       onStatus?.('Transcribiendo (sin separar hablantes)…');
-      const r = await transcribeOne(blob, type, { diarize: false });
+      const r = await transcribeOne(blob, type, { diarize: false, onStatus });
       return { utterances: r.utts.map(u => ({ ...u, speaker: 'A' })), text: r.text, multipart: false, noDiarization: true };
     }
 
@@ -198,8 +230,12 @@ const AI = (() => {
     let letterIdx = 0;
     for (let p = 0; p < parts; p++) {
       onStatus?.(`Transcribiendo parte ${p + 1} de ${parts}…`);
-      const chunk = wavBlob(samples.subarray(p * per, Math.min(samples.length, (p + 1) * per)), rate);
-      const r = await transcribeOne(chunk, 'audio/wav');
+      let r = doneParts[p + 1]; // partes ya transcritas en un intento anterior
+      if (!r) {
+        const chunk = wavBlob(samples.subarray(p * per, Math.min(samples.length, (p + 1) * per)), rate);
+        r = await transcribeOne(chunk, 'audio/wav', { onStatus: m => onStatus?.(`Parte ${p + 1} de ${parts}: ${m}`) });
+        await onPart?.(p + 1, r);
+      }
       const offset = p * CHUNK_SECONDS * 1000;
       const map = {};
       for (const u of r.utts) {
@@ -212,18 +248,32 @@ const AI = (() => {
   }
 
   // ---------- Texto (resumen, preguntas) ----------
-  async function generate({ system, contents, json = false, maxTokens = 8192 }) {
+  const TEXT_FALLBACKS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']; // todos gratis
+
+  async function generate({ system, contents, json = false, maxTokens = 8192, onStatus }) {
     const { model } = keys();
+    const models = [model, ...TEXT_FALLBACKS.filter(m => m !== model)];
     const body = {
       contents,
       generationConfig: { maxOutputTokens: maxTokens, ...(json ? { responseMimeType: 'application/json' } : {}) },
     };
     if (system) body.systemInstruction = { parts: [{ text: system }] };
-    const data = await gem(`models/${model}:generateContent`, { body });
-    const parts = data.candidates?.[0]?.content?.parts || [];
-    const out = parts.filter(p => p.text && !p.thought).map(p => p.text).join('');
-    if (!out) throw new Error('Gemini no devolvió texto (' + (data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || 'sin motivo') + ').');
-    return out;
+    let firstErr;
+    for (const m of models) {
+      try {
+        const data = await gem(`models/${m}:generateContent`, { body, onStatus });
+        const parts = data.candidates?.[0]?.content?.parts || [];
+        const out = parts.filter(p => p.text && !p.thought).map(p => p.text).join('');
+        if (!out) throw new Error('Gemini no devolvió texto (' + (data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || 'sin motivo') + ').');
+        return out;
+      } catch (e) {
+        firstErr = firstErr || e;
+        // Solo se cambia de modelo si el problema es de saturación o de modelo no disponible.
+        if (![...TRANSIENT, 404, 429].includes(e.status)) throw e; // cada modelo tiene su propio cupo gratis
+        onStatus?.('Gemini sigue saturado, probando con otro modelo gratis…');
+      }
+    }
+    throw firstErr;
   }
 
   function fmtTime(ms) {
@@ -251,7 +301,7 @@ const AI = (() => {
     reunion: 'una reunión (prioriza decisiones, acuerdos, tareas con responsable y fechas)',
   };
 
-  async function analyze(note) {
+  async function analyze(note, { onStatus } = {}) {
     const multipart = !!note.transcript?.multipart;
     const letters = [...new Set((note.transcript?.utterances || []).map(u => u.speaker))].join(', ');
     const system = `Eres Noticat, un gato asistente que toma notas para Carlo. Respondes SIEMPRE en español.
@@ -276,7 +326,7 @@ El ánimo se deduce del texto (palabras, tono, interrupciones, risas marcadas). 
 
 TRANSCRIPCIÓN:
 ${transcriptText(note)}`;
-    const raw = await generate({ system, contents: [{ role: 'user', parts: [{ text: prompt }] }], json: true, maxTokens: 16384 });
+    const raw = await generate({ system, contents: [{ role: 'user', parts: [{ text: prompt }] }], json: true, maxTokens: 16384, onStatus });
     return parseJSON(raw);
   }
 
@@ -323,5 +373,6 @@ ${blocks.join('\n\n')}`;
     } catch (e) { return { gemini: e.message }; }
   }
 
-  return { transcribe, analyze, ask, testKeys, fmtTime, hasKey, DEFAULT_MODEL };
+  const _test = { setWaits: w => WAITS.splice(0, WAITS.length, ...w) };
+  return { transcribe, analyze, ask, testKeys, fmtTime, hasKey, DEFAULT_MODEL, _test };
 })();
