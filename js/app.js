@@ -43,6 +43,7 @@ function render() {
   if (r === 'record') return renderRecord();
   if (r === 'note') return renderNote(current.id);
   if (r === 'ask') return renderAsk();
+  if (r === 'tasks') return renderTasks();
   if (r === 'settings') return renderSettings();
 }
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => go(b.dataset.route)));
@@ -51,6 +52,7 @@ $('#btn-back').addEventListener('click', () => go('home'));
 $('#brand').addEventListener('click', () => go('home'));
 
 // ---------------- Inicio ----------------
+const homeFilter = { q: '', folder: '*', tag: '' };
 async function renderHome() {
   const notes = await DB.allNotes();
   const s = Settings.get();
@@ -67,6 +69,12 @@ async function renderHome() {
       <div class="row" style="margin-top:8px"><button class="btn" id="recover">Recuperarla</button><button class="btn ghost" id="discard">Descartar</button></div></div>`;
   }
 
+  const lastBackup = Settings.get().lastBackup || 0;
+  if (notes.length && Date.now() - lastBackup > 7 * 864e5) {
+    html += `<div class="notice" style="margin-bottom:12px">💾 ${lastBackup ? 'Hace más de una semana que no guardas' : 'Aún no has guardado'} una copia de tus notas fuera del iPhone.
+      <div style="margin-top:8px"><button class="btn secondary" id="go-backup">Guardar copia</button></div></div>`;
+  }
+
   html += `<div class="row"><div class="section-title" style="margin-top:4px">Tus notas</div><div class="spacer"></div>
     <label class="btn ghost" style="padding:8px 12px;font-size:14px">📂 Importar audio
       <input type="file" id="import" accept="audio/*,video/*,.m4a,.mp3,.wav,.aac" hidden></label></div>`;
@@ -75,13 +83,34 @@ async function renderHome() {
     html += `<div class="empty"><img src="icons/cat.svg" alt=""><h3>Aún no hay notas</h3>
       <p>Toca la pata naranja 🎙️ para grabar una conversación, clase, charla o reunión.</p></div>`;
   } else {
-    for (const n of notes) {
+    const f = homeFilter;
+    const folders = [...new Set(notes.map(n => n.folder).filter(Boolean))].sort();
+    html += `<input type="text" class="search" id="search" placeholder="🔎 Buscar por título, persona, etiqueta…" value="${esc(f.q)}">`;
+    if (folders.length || f.tag) {
+      html += `<div class="chips">
+        <button class="chip ${f.folder === '*' && !f.tag ? 'active' : ''}" data-folder="*">Todas</button>
+        ${folders.map(x => `<button class="chip ${f.folder === x ? 'active' : ''}" data-folder="${esc(x)}">📁 ${esc(x)}</button>`).join('')}
+        ${folders.length ? `<button class="chip ${f.folder === '' ? 'active' : ''}" data-folder="">Sin carpeta</button>` : ''}
+        ${f.tag ? `<button class="chip active" id="clear-tag">#${esc(f.tag)} ✕</button>` : ''}
+      </div>`;
+    }
+    const q = f.q.trim().toLowerCase();
+    const shown = notes.filter(n => {
+      if (f.folder !== '*' && (n.folder || '') !== f.folder) return false;
+      if (f.tag && !(n.tags || []).includes(f.tag)) return false;
+      if (!q) return true;
+      const hay = [n.title, n.folder, ...(n.tags || []), ...Object.values(n.speakerNames || {}), n.analysis?.resumen].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+    if (!shown.length) html += `<p class="muted" style="text-align:center">No hay notas con ese filtro.</p>`;
+    for (const n of shown) {
       const mood = n.analysis?.animo_general?.emoji;
       html += `<div class="card note-item" data-id="${n.id}">
         <div class="note-emoji">${mood || kindOf(n.kind).emoji}</div>
         <div class="note-main">
           <div class="note-title">${esc(n.title)}</div>
-          <div class="note-meta">${kindOf(n.kind).label} · ${fmtDate(n.createdAt)} · ${AI.fmtTime((n.duration || 0) * 1000)}</div>
+          <div class="note-meta">${n.folder ? '📁 ' + esc(n.folder) + ' · ' : ''}${kindOf(n.kind).label} · ${fmtDate(n.createdAt)} · ${AI.fmtTime((n.duration || 0) * 1000)}</div>
+          ${(n.tags || []).length ? `<div>${n.tags.map(t => `<span class="tag" data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}</div>` : ''}
         </div>
         ${statusBadge(n)}
       </div>`;
@@ -90,6 +119,14 @@ async function renderHome() {
   view.innerHTML = html;
   view.querySelectorAll('.note-item').forEach(el => el.addEventListener('click', () => go('note', { id: el.dataset.id })));
   $('#go-settings')?.addEventListener('click', () => go('settings'));
+  $('#go-backup')?.addEventListener('click', () => go('settings', { anchor: 'backup' }));
+  $('#search')?.addEventListener('input', e => {
+    homeFilter.q = e.target.value; clearTimeout(renderHome._t);
+    renderHome._t = setTimeout(async () => { await renderHome(); const i = $('#search'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250);
+  });
+  view.querySelectorAll('[data-folder]').forEach(b => b.addEventListener('click', () => { homeFilter.folder = b.dataset.folder; homeFilter.tag = ''; renderHome(); }));
+  view.querySelectorAll('.tag[data-tag]').forEach(t => t.addEventListener('click', e => { e.stopPropagation(); homeFilter.tag = t.dataset.tag; renderHome(); }));
+  $('#clear-tag')?.addEventListener('click', () => { homeFilter.tag = ''; renderHome(); });
   $('#recover')?.addEventListener('click', recoverDraft);
   $('#discard')?.addEventListener('click', async () => { if (confirm('¿Descartar la grabación perdida?')) { await DB.clearChunks(); renderHome(); } });
   $('#import').addEventListener('change', async e => {
@@ -296,7 +333,7 @@ async function process(id, { onlyAnalysis = false } = {}) {
     }
     note.status = 'analizando'; await DB.saveNote(note);
     jobs[id] = 'Resumiendo y leyendo el ánimo…'; refresh();
-    const analysis = await AI.analyze(note, { onStatus: s => { jobs[id] = s; updateJobStatus(id); } });
+    const analysis = await AI.analyze(note, { onStatus: s => { jobs[id] = s; updateJobStatus(id); }, people: People.all(), owner: People.owner() });
     note = await DB.getNote(id);
     // Audios largos: unificar las letras de hablantes de cada parte.
     const mapa = analysis.mapa_hablantes;
@@ -305,14 +342,25 @@ async function process(id, { onlyAnalysis = false } = {}) {
       note.transcript.multipart = false;
       delete analysis.mapa_hablantes;
     }
+    // Conservar las tareas que ya marcaste como hechas.
+    const doneBefore = new Set((note.analysis?.tareas || []).filter(t => t.hecha).map(t => normTask(t.que)));
+    for (const t of analysis.tareas || []) if (doneBefore.has(normTask(t.que))) t.hecha = true;
     note.analysis = analysis;
     if (analysis.titulo && !note.titleEdited) note.title = analysis.titulo;
-    // Nombres sugeridos por Gemini (solo si no los pusiste tú)
+    if (!(note.tags || []).length && analysis.temas?.length) note.tags = analysis.temas.slice(0, 5).map(t => String(t).toLowerCase());
+    // Nombres deducidos por Gemini: con confianza alta se ponen solos (puedes cambiarlos); si no, quedan como sugerencia.
+    note.speakerNames = note.speakerNames || {};
+    note.suggestedNames = {}; note.nameHints = {}; note.autoNames = note.autoNames || {};
+    const autoAdded = [];
     for (const h of analysis.por_hablante || []) {
-      if (h.nombre_sugerido && !note.speakerNames?.[h.hablante]) {
-        note.suggestedNames = { ...(note.suggestedNames || {}), [h.hablante]: h.nombre_sugerido };
-      }
+      const sp = h.hablante, name = (h.nombre_sugerido || '').trim();
+      if (!sp || !name || /^null$/i.test(name)) continue;
+      note.nameHints[sp] = { nombre: name, confianza: h.confianza || 'media', pista: h.pista || '' };
+      if (note.speakerNames[sp] && !note.autoNames[sp]) continue; // lo pusiste tú: no se toca
+      if (h.confianza === 'alta') { note.speakerNames[sp] = name; note.autoNames[sp] = true; autoAdded.push(name); }
+      else note.suggestedNames[sp] = name;
     }
+    if (autoAdded.length) People.add(autoAdded);
     note.status = 'lista';
     await DB.saveNote(note);
     toast('¡Nota lista! 😸');
@@ -330,6 +378,7 @@ async function process(id, { onlyAnalysis = false } = {}) {
     refresh();
   }
 }
+const normTask = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
 function updateJobStatus(id) {
   const el = $('#job-status');
   if (el && current.id === id) el.textContent = jobs[id];
@@ -342,6 +391,7 @@ async function renderNote(id) {
   const tab = current.tab || 'resumen';
   const a = note.analysis;
   const speakers = [...new Set((note.transcript?.utterances || []).map(u => u.speaker))].sort();
+  const allFolders = [...new Set((await DB.allNotes()).map(n => n.folder).filter(Boolean))].sort();
 
   let body = '';
   if (jobs[id]) {
@@ -366,18 +416,29 @@ async function renderNote(id) {
       if (a) {
         body += `<div class="card"><h3>📝 Resumen</h3>${String(a.resumen || '').split(/\n+/).map(p => `<p>${esc(p)}</p>`).join('')}</div>`;
         if (a.puntos_clave?.length) body += `<div class="card"><h3>⭐ Puntos clave</h3><ul class="points">${a.puntos_clave.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
-        if (a.tareas?.length) body += `<div class="card"><h3>✅ Tareas y acuerdos</h3><ul class="points">${a.tareas.map(t => `<li>${esc(t.que)}${t.quien ? ` — <b>${esc(whoLabel(note, t.quien))}</b>` : ''}${t.cuando ? ` <span class="muted">(${esc(t.cuando)})</span>` : ''}</li>`).join('')}</ul></div>`;
-        if (a.temas?.length) body += `<div class="row wrap">${a.temas.map(t => `<span class="badge">#${esc(t)}</span>`).join('')}</div>`;
+        for (const ex of kindExtras(note.kind)) {
+          const items = a[ex.key];
+          if (Array.isArray(items) && items.length) body += `<div class="card"><h3>${ex.emoji} ${ex.title}</h3><ul class="points">${items.map(x => `<li>${esc(ex.fmt(x, q => whoLabel(note, q)))}</li>`).join('')}</ul></div>`;
+        }
+        if (a.tareas?.length) body += `<div class="card"><h3>✅ Tareas</h3>${a.tareas.map((t, i) => taskRow(note, t, i)).join('')}</div>`;
+        if ((note.tags || []).length) body += `<div class="row wrap">${note.tags.map(t => `<span class="badge">#${esc(t)}</span>`).join('')}</div>`;
       } else body += `<p class="muted">Aún no hay resumen.</p>`;
     }
 
     if (tab === 'hablantes') {
-      body += `<div class="card"><h3>🏷️ Ponles nombre</h3><p class="muted">Cambia "Hablante A" por el nombre real. Se usa en el PDF y en las preguntas.</p>
-        ${speakers.map(sp => `<div class="speaker-edit">
+      const people = People.all();
+      body += `<div class="card"><h3>🏷️ Quién es quién</h3><p class="muted">Noticat deduce los nombres por lo que se dice. Los marcados con 🐾 los puso solo: revísalos y corrige si hace falta.</p>
+        <datalist id="people-list">${people.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+        ${speakers.map(sp => {
+          const hint = note.nameHints?.[sp];
+          const auto = note.autoNames?.[sp] && note.speakerNames?.[sp];
+          return `<div class="speaker-edit">
           <div class="avatar" style="background:${speakerColor(sp)}">${sp}</div>
-          <input type="text" data-sp="${sp}" value="${esc(note.speakerNames?.[sp] || '')}" placeholder="${esc(note.suggestedNames?.[sp] ? 'Sugerido: ' + note.suggestedNames[sp] : 'Hablante ' + sp)}">
+          <input type="text" list="people-list" data-sp="${sp}" value="${esc(note.speakerNames?.[sp] || '')}" placeholder="${esc(note.suggestedNames?.[sp] ? '¿' + note.suggestedNames[sp] + '?' : 'Hablante ' + sp)}">
           ${note.suggestedNames?.[sp] && !note.speakerNames?.[sp] ? `<button class="btn secondary" data-suggest="${sp}" style="padding:8px 10px">Usar</button>` : ''}
-        </div>`).join('')}
+        </div>
+        ${hint ? `<div class="hint">${auto ? '🐾 Deducido' : '💡 Posible'}: ${esc(hint.nombre)} (${esc(hint.confianza)})${hint.pista ? ' — ' + esc(hint.pista) : ''}</div>` : ''}`;
+        }).join('')}
         <button class="btn block" id="save-names" style="margin-top:8px">Guardar nombres</button></div>`;
       for (const h of a?.por_hablante || []) {
         body += `<div class="card"><div class="row"><div class="avatar" style="background:${speakerColor(h.hablante)}">${esc(h.hablante)}</div>
@@ -416,7 +477,12 @@ async function renderNote(id) {
       <div class="row"><button class="btn block" id="pdf">📄 PDF</button><button class="btn secondary block" id="md">📋 Copiar para Notion</button></div>` : ''}
     <div class="section-title">Más</div>
     <div class="card">
-      <label class="field" style="margin-top:0"><span>Tipo de grabación</span>
+      <label class="field" style="margin-top:0"><span>Carpeta</span>
+        <input type="text" id="folder" list="folder-list" value="${esc(note.folder || '')}" placeholder="Ej.: Universidad, Trabajo">
+        <datalist id="folder-list">${allFolders.map(f => `<option value="${esc(f)}">`).join('')}</datalist></label>
+      <label class="field"><span>Etiquetas (separadas por comas)</span>
+        <input type="text" id="tags" value="${esc((note.tags || []).join(', '))}" placeholder="ej.: examen, presupuesto"></label>
+      <label class="field"><span>Tipo de grabación</span>
         <select id="kind">${KINDS.map(k => `<option value="${k.id}" ${k.id === note.kind ? 'selected' : ''}>${k.emoji} ${k.label}</option>`).join('')}</select></label>
       <div class="row wrap">
         ${note.transcript ? `<button class="btn ghost" id="reanalyze">🔁 Rehacer resumen</button>` : ''}
@@ -434,6 +500,13 @@ async function renderNote(id) {
   $('#retranscribe').addEventListener('click', () => { if (confirm('¿Volver a transcribir desde el audio?')) process(id); });
   $('#delete').addEventListener('click', async () => { if (confirm('¿Eliminar esta nota y su audio?')) { await DB.deleteNote(id); go('home'); } });
   $('#kind').addEventListener('change', async e => { const n = await DB.getNote(id); n.kind = e.target.value; await DB.saveNote(n); toast('Tipo cambiado. Usa "Rehacer resumen" para aplicarlo.'); });
+  $('#folder').addEventListener('change', async e => { const n = await DB.getNote(id); n.folder = e.target.value.trim(); await DB.saveNote(n); toast(n.folder ? `Guardada en 📁 ${n.folder}` : 'Sin carpeta'); });
+  $('#tags').addEventListener('change', async e => {
+    const n = await DB.getNote(id);
+    n.tags = [...new Set(e.target.value.split(',').map(t => t.trim().replace(/^#/, '').toLowerCase()).filter(Boolean))];
+    await DB.saveNote(n); toast('Etiquetas guardadas');
+  });
+  bindTaskChecks(() => renderNote(id));
   $('#title').addEventListener('blur', async e => {
     const n = await DB.getNote(id); const t = e.target.textContent.trim();
     if (t && t !== n.title) { n.title = t; n.titleEdited = true; await DB.saveNote(n); toast('Título guardado'); }
@@ -443,9 +516,15 @@ async function renderNote(id) {
   }));
   $('#save-names')?.addEventListener('click', async () => {
     const n = await DB.getNote(id);
-    n.speakerNames = {};
-    view.querySelectorAll('input[data-sp]').forEach(i => { if (i.value.trim()) n.speakerNames[i.dataset.sp] = i.value.trim(); });
-    await DB.saveNote(n); toast('Nombres guardados 😺'); renderNote(id);
+    const before = n.speakerNames || {};
+    n.speakerNames = {}; n.autoNames = n.autoNames || {};
+    view.querySelectorAll('input[data-sp]').forEach(i => {
+      const sp = i.dataset.sp, v = i.value.trim();
+      if (v) n.speakerNames[sp] = v;
+      if (v !== before[sp]) delete n.autoNames[sp]; // cambiado por ti: ya no es deducido
+    });
+    People.add(Object.values(n.speakerNames));
+    await DB.saveNote(n); toast('Nombres guardados 😺 Los recordaré'); renderNote(id);
   });
   $('#pdf')?.addEventListener('click', async () => {
     const btn = $('#pdf'); btn.disabled = true; btn.textContent = 'Creando…';
@@ -464,6 +543,99 @@ async function renderNote(id) {
     try { await navigator.clipboard.writeText(Exporter.markdown(n)); toast('Copiado. Pégalo en Notion 📋'); }
     catch { toast('No pude copiar al portapapeles 😿'); }
   });
+}
+
+// ---------------- Tareas ----------------
+function taskRow(note, t, i, showNote = false) {
+  const who = t.quien && !/sin asignar/i.test(t.quien) ? whoLabel(note, t.quien) : '';
+  return `<label class="task ${t.hecha ? 'done' : ''}">
+    <input type="checkbox" data-task="${note.id}|${i}" ${t.hecha ? 'checked' : ''}>
+    <div><div class="task-text">${esc(t.que)}</div>
+      <div class="task-meta">${who ? '👤 ' + esc(who) : ''}${t.cuando ? ' · 📅 ' + esc(t.cuando) : ''}${showNote ? ` · <a href="#" data-open="${note.id}">${esc(note.title)}</a>` : ''}</div></div>
+  </label>`;
+}
+function bindTaskChecks(rerender) {
+  view.querySelectorAll('input[data-task]').forEach(cb => cb.addEventListener('change', async () => {
+    const [nid, i] = cb.dataset.task.split('|');
+    const n = await DB.getNote(nid);
+    if (!n?.analysis?.tareas?.[i]) return;
+    n.analysis.tareas[i].hecha = cb.checked;
+    n.analysis.tareas[i].hechaEn = cb.checked ? Date.now() : null;
+    await DB.saveNote(n);
+    if (cb.checked) toast('¡Hecha! 😸');
+    setTimeout(rerender, 350);
+  }));
+  view.querySelectorAll('[data-open]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); go('note', { id: a.dataset.open, tab: 'resumen' }); }));
+}
+const tasksState = { showDone: false };
+async function renderTasks() {
+  const notes = (await DB.allNotes()).filter(n => n.analysis?.tareas?.length);
+  const pending = [], done = [];
+  for (const n of notes) n.analysis.tareas.forEach((t, i) => (t.hecha ? done : pending).push({ n, t, i }));
+  let html = `<h2 style="margin-top:0">✅ Tareas</h2>`;
+  if (!pending.length && !done.length) {
+    html += `<div class="empty"><img src="icons/cat.svg" alt=""><p>Aquí aparecerán las tareas que salgan de tus grabaciones.</p></div>`;
+  } else {
+    html += pending.length ? `<div class="card">${pending.map(x => taskRow(x.n, x.t, x.i, true)).join('')}</div>`
+      : `<div class="card" style="text-align:center">😻 No tienes tareas pendientes.</div>`;
+    if (done.length) {
+      html += `<button class="btn ghost block" id="toggle-done">${tasksState.showDone ? 'Ocultar' : 'Ver'} hechas (${done.length})</button>`;
+      if (tasksState.showDone) html += `<div class="card" style="margin-top:10px">${done.sort((a, b) => (b.t.hechaEn || 0) - (a.t.hechaEn || 0)).map(x => taskRow(x.n, x.t, x.i, true)).join('')}</div>`;
+    }
+  }
+  view.innerHTML = html;
+  bindTaskChecks(renderTasks);
+  $('#toggle-done')?.addEventListener('click', () => { tasksState.showDone = !tasksState.showDone; renderTasks(); });
+}
+
+// ---------------- Copia de seguridad ----------------
+async function shareOrDownload(file) {
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: file.name }); return true; }
+    catch (e) { if (e.name === 'AbortError') return false; }
+  }
+  const url = URL.createObjectURL(file); const a = document.createElement('a');
+  a.href = url; a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return true;
+}
+const stamp = () => new Date().toISOString().slice(0, 10);
+async function exportBackup(withAudio) {
+  const notes = await DB.allNotes();
+  const audio = {};
+  if (withAudio) {
+    for (const n of notes) {
+      const b = await DB.getAudio(n.id);
+      if (b) audio[n.id] = { mime: b.type, data: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); }) };
+    }
+  }
+  const s = Settings.get();
+  const data = { app: 'noticat', version: 1, exportedAt: new Date().toISOString(), people: s.people || {}, notes, audio };
+  const file = new File([JSON.stringify(data)], `noticat-copia-${stamp()}${withAudio ? '-con-audio' : ''}.json`, { type: 'application/json' });
+  if (await shareOrDownload(file)) { Settings.set({ lastBackup: Date.now() }); toast('Copia lista 💾'); }
+}
+async function exportMarkdownAll() {
+  const notes = await DB.allNotes();
+  const md = notes.map(n => Exporter.markdown(n)).join('\n\n---\n\n');
+  await shareOrDownload(new File([md], `noticat-notas-${stamp()}.md`, { type: 'text/markdown' }));
+}
+async function importBackup(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { return toast('Ese archivo no es una copia de Noticat 😿', 4000); }
+  if (data.app !== 'noticat' || !Array.isArray(data.notes)) return toast('Ese archivo no es una copia de Noticat 😿', 4000);
+  let added = 0, updated = 0;
+  for (const n of data.notes) {
+    const cur = await DB.getNote(n.id);
+    if (cur && (cur.updatedAt || 0) >= (n.updatedAt || 0)) continue; // la del iPhone es igual o más nueva
+    await DB.putNoteRaw(n); cur ? updated++ : added++;
+    const a = data.audio?.[n.id];
+    if (a && !(await DB.getAudio(n.id))) {
+      const bytes = Uint8Array.from(atob(a.data), c => c.charCodeAt(0));
+      await DB.saveAudio(n.id, new Blob([bytes], { type: a.mime }));
+    }
+  }
+  const p = { ...(data.people || {}), ...(Settings.get().people || {}) };
+  Settings.set({ people: p });
+  toast(`Restauradas ${added} nota(s) nuevas y ${updated} actualizada(s) 😺`, 4000);
 }
 
 // ---------------- Preguntar ----------------
@@ -528,12 +700,34 @@ function renderSettings() {
         <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (más rápido)</option>
       </select></label>
     </div>
+    <div class="card">
+      <h3>🙋 Tu nombre</h3>
+      <label class="field"><span>Ayuda a Noticat a saber cuál de los hablantes eres tú</span><input type="text" id="owner" value="${esc(s.ownerName || 'Carlo')}"></label>
+    </div>
     <div class="row"><button class="btn block" id="save">Guardar</button><button class="btn secondary block" id="test">Probar clave</button></div>
     <p class="muted" id="test-res"></p>
+    <div class="card" id="backup">
+      <h3>💾 Copia de seguridad (para tu laptop)</h3>
+      <p class="muted">Tus notas viven en este iPhone. Para tenerlas en tu laptop: toca un botón, elige <b>Guardar en Archivos</b>, luego <b>Google Drive › Mi unidad › NOTAS CAT</b>. En la laptop aparecen solas en la carpeta Noticat › NOTAS CAT. (Necesitas la app gratis de Google Drive en el iPhone.)</p>
+      <p class="muted" style="font-size:13px">${s.lastBackup ? 'Última copia: ' + fmtDate(s.lastBackup) : 'Aún no has hecho ninguna copia.'}</p>
+      <div class="row wrap">
+        <button class="btn" id="bk-full">💾 Copia completa (con audio)</button>
+        <button class="btn secondary" id="bk-light">Copia sin audio</button>
+        <button class="btn ghost" id="bk-md">📝 Notas legibles (.md)</button>
+      </div>
+      <label class="btn ghost block" style="margin-top:10px">♻️ Restaurar desde una copia
+        <input type="file" id="bk-restore" accept="application/json,.json" hidden></label>
+    </div>
     <div class="notice" style="margin-top:12px">🔒 Tu clave y tus notas se guardan solo en este iPhone. Para transcribir y resumir, el audio y el texto se envían a Gemini. En el plan gratuito Google puede usar ese contenido para mejorar sus productos: evita grabar información confidencial.<br><br>Límite gratuito: unas 300 transcripciones al día (cada trozo de 14 min cuenta como una).</div>
     <p class="muted" style="text-align:center;margin-top:20px">Noticat 0.1 · prototipo 🐾</p>`;
   $('#model').value = s.geminiModel || AI.DEFAULT_MODEL;
-  const save = () => Settings.set({ geminiKey: $('#gemini').value.trim(), geminiModel: $('#model').value });
+  const save = () => Settings.set({ geminiKey: $('#gemini').value.trim(), geminiModel: $('#model').value, ownerName: $('#owner').value.trim() || 'Carlo' });
+  const busy = async (btn, fn) => { const t = btn.textContent; btn.disabled = true; btn.textContent = 'Preparando…'; try { await fn(); } catch (e) { toast('😿 ' + e.message, 5000); } btn.disabled = false; btn.textContent = t; renderSettings(); };
+  $('#bk-full').addEventListener('click', e => busy(e.target, () => exportBackup(true)));
+  $('#bk-light').addEventListener('click', e => busy(e.target, () => exportBackup(false)));
+  $('#bk-md').addEventListener('click', e => busy(e.target, exportMarkdownAll));
+  $('#bk-restore').addEventListener('change', async e => { const f = e.target.files[0]; if (f) { await importBackup(f); renderSettings(); } });
+  if (current.anchor === 'backup') setTimeout(() => $('#backup').scrollIntoView({ behavior: 'smooth' }), 100);
   $('#save').addEventListener('click', () => { save(); toast('Guardado 😺'); });
   $('#test').addEventListener('click', async () => {
     save(); $('#test-res').textContent = 'Probando…';

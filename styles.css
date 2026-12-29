@@ -55,7 +55,7 @@ main { flex: 1; padding: 16px 16px calc(var(--safe-bottom) + 110px); max-width: 
   border-top: 1px solid var(--line);
   padding: 8px 10px calc(var(--safe-bottom) + 8px);
 }
-.tab { background: none; border: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; color: var(--muted); min-width: 80px; }
+.tab { background: none; border: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; color: var(--muted); min-width: 64px; }
 .tab span { font-size: 22px; }
 .tab.active { color: var(--orange-dark); font-weight: 700; }
 .tab-record { transform: translateY(-18px); }
@@ -176,3 +176,17 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--o
 .notice { background: #FFF3CD; border: 1px solid #F5DE8A; border-radius: 14px; padding: 12px; font-size: 14px; line-height: 1.4; }
 
 body.on-record .tab-record { visibility: hidden; }
+
+/* Buscador, carpetas, etiquetas y tareas */
+.search { margin-bottom: 10px; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 6px; -webkit-overflow-scrolling: touch; }
+.chip { flex: none; border: 1.5px solid var(--line); background: var(--white); border-radius: 999px; padding: 6px 12px; font-size: 13px; }
+.chip.active { background: var(--orange); border-color: var(--orange); color: #fff; font-weight: 700; }
+.tag { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--orange-soft); color: var(--orange-dark); margin: 4px 4px 0 0; }
+.task { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.task:last-child { border-bottom: 0; }
+.task input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--orange); flex: none; margin-top: 1px; }
+.task.done .task-text { text-decoration: line-through; color: var(--muted); }
+.task-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.task-meta a { color: var(--orange-dark); }
+.hint { font-size: 12px; color: var(--muted); margin: -2px 0 8px 42px; }

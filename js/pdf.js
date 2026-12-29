@@ -19,8 +19,10 @@ const Exporter = (() => {
   }
 
   const speakerName = (note, sp) => (note.speakerNames || {})[sp] || `Hablante ${sp}`;
+  let who = q => q; // se fija por nota
 
   async function pdf(note) {
+    who = q => (/^[A-Z]$/.test(q) ? speakerName(note, q) : q);
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: 'pt', format: 'a4' });
     const W = doc.internal.pageSize.getWidth();
@@ -76,8 +78,11 @@ const Exporter = (() => {
 
     if (a.resumen) { heading('Resumen'); for (const p of String(a.resumen).split(/\n+/)) text(p, { gap: 6 }); }
     if (a.puntos_clave?.length) { heading('Puntos clave'); a.puntos_clave.forEach(p => bullet(p)); }
+    for (const ex of kindExtras(note.kind)) {
+      if (Array.isArray(a[ex.key]) && a[ex.key].length) { heading(ex.title); a[ex.key].forEach(x => bullet(ex.fmt(x, who))); }
+    }
     if (a.tareas?.length) {
-      heading('Tareas y acuerdos');
+      heading('Tareas');
       a.tareas.forEach(t => bullet(`${t.que}${t.quien ? ' — ' + (/^[A-Z]$/.test(t.quien) ? speakerName(note, t.quien) : t.quien) : ''}${t.cuando ? ' (' + t.cuando + ')' : ''}`));
     }
     if (a.por_hablante?.length) {
@@ -112,11 +117,16 @@ const Exporter = (() => {
     const a = note.analysis || {};
     const L = [];
     L.push(`# ${note.title}`);
+    if (note.folder || (note.tags || []).length) L.push(`${note.folder ? '📁 ' + note.folder + '  ' : ''}${(note.tags || []).map(t => '#' + t).join(' ')}`);
     L.push(`*${new Date(note.createdAt).toLocaleString('es')} · ${AI.fmtTime((note.duration || 0) * 1000)}*`);
     if (a.animo_general) L.push(`**Ánimo general:** ${a.animo_general.emoji || ''} ${a.animo_general.etiqueta} — ${a.animo_general.explicacion || ''}`);
     if (a.resumen) L.push('', '## Resumen', a.resumen);
     if (a.puntos_clave?.length) L.push('', '## Puntos clave', ...a.puntos_clave.map(p => `- ${p}`));
-    if (a.tareas?.length) L.push('', '## Tareas y acuerdos', ...a.tareas.map(t => `- [ ] ${t.que}${t.quien ? ' — ' + (/^[A-Z]$/.test(t.quien) ? speakerName(note, t.quien) : t.quien) : ''}${t.cuando ? ' (' + t.cuando + ')' : ''}`));
+    who = q => (/^[A-Z]$/.test(q) ? speakerName(note, q) : q);
+    for (const ex of kindExtras(note.kind)) {
+      if (Array.isArray(a[ex.key]) && a[ex.key].length) L.push('', `## ${ex.title}`, ...a[ex.key].map(x => `- ${ex.fmt(x, who)}`));
+    }
+    if (a.tareas?.length) L.push('', '## Tareas', ...a.tareas.map(t => `- [${t.hecha ? 'x' : ' '}] ${t.que}${t.quien ? ' — ' + (/^[A-Z]$/.test(t.quien) ? speakerName(note, t.quien) : t.quien) : ''}${t.cuando ? ' (' + t.cuando + ')' : ''}`));
     if (a.por_hablante?.length) {
       L.push('', '## Quién dijo qué');
       for (const h of a.por_hablante) {

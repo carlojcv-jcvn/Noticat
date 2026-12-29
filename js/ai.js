@@ -282,11 +282,12 @@ const AI = (() => {
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(ss).padStart(2, '0');
   }
 
-  function transcriptText(note, maxChars = 400000) {
+  function transcriptText(note, maxChars = 400000, withLetters = false) {
     const names = note.speakerNames || {};
     let lastPart = 0;
     let out = (note.transcript?.utterances || []).map(u => {
-      let line = `[${fmtTime(u.start)}] ${names[u.speaker] || 'Hablante ' + u.speaker}: ${u.text}`;
+      const who = withLetters ? (names[u.speaker] ? `${u.speaker} (${names[u.speaker]})` : u.speaker) : (names[u.speaker] || 'Hablante ' + u.speaker);
+      let line = `[${fmtTime(u.start)}] ${who}: ${u.text}`;
       if (note.transcript.multipart && u.part && u.part !== lastPart) { lastPart = u.part; line = `--- Parte ${u.part} ---\n` + line; }
       return line;
     }).join('\n');
@@ -301,31 +302,39 @@ const AI = (() => {
     reunion: 'una reunión (prioriza decisiones, acuerdos, tareas con responsable y fechas)',
   };
 
-  async function analyze(note, { onStatus } = {}) {
+  async function analyze(note, { onStatus, people = [], owner = 'Carlo' } = {}) {
     const multipart = !!note.transcript?.multipart;
     const letters = [...new Set((note.transcript?.utterances || []).map(u => u.speaker))].join(', ');
-    const system = `Eres Noticat, un gato asistente que toma notas para Carlo. Respondes SIEMPRE en español.
+    const extras = kindExtras(note.kind);
+    const known = Object.entries(note.speakerNames || {}).map(([k, v]) => `${k} = ${v}`).join(', ');
+    const system = `Eres Noticat, un gato asistente que toma notas para ${owner}. Respondes SIEMPRE en español.
 Analizas transcripciones con hablantes etiquetados y devuelves SOLO un objeto JSON válido.`;
     const prompt = `Esta transcripción es de ${KIND_HINT[note.kind] || 'una grabación'}.
-Los hablantes están identificados por letra (A, B, C…) o por nombre si Carlo ya los renombró.
+Los hablantes están identificados por letra (A, B, C…). Si ${owner} ya puso nombre a alguno, aparece entre paréntesis.
 ${multipart ? `
 IMPORTANTE: la grabación se transcribió en partes de 14 minutos y las letras de cada parte son independientes: la misma persona puede tener letras distintas en partes distintas. Deduce quién es quién por el contenido, los nombres y la forma de hablar, y devuelve "mapa_hablantes" asignando a CADA letra (${letters}) su letra final unificada (A, B, C… empezando por A). En "por_hablante" y "tareas" usa ya las letras unificadas.
 ` : ''}
+DEDUCIR NOMBRES (muy importante para ${owner}):
+- ${owner} es quien graba y casi siempre es uno de los hablantes.
+- Busca pistas: alguien se presenta ("soy Ana"), otro le habla por su nombre ("Ana, ¿puedes…?" → la persona que responde justo después suele ser Ana), saludos, despedidas, cargos ("profe", "jefe", "doctor").
+- Personas que ${owner} ya ha identificado en otras notas: ${people.length ? people.join(', ') : 'ninguna todavía'}. Si encaja, usa exactamente esos nombres.
+${known ? `- Nombres que ${owner} ya confirmó en esta nota (no los cambies): ${known}.\n` : ''}- "confianza": "alta" solo si hay una pista directa y clara; "media" si es probable; "baja" si es solo una intuición. Si no hay pistas, nombre_sugerido null.
+
 Devuelve este JSON:
 {
   "titulo": "título corto y descriptivo (máx 8 palabras)",
   "resumen": "resumen claro de 1 a 3 párrafos",
   "puntos_clave": ["punto clave", "..."],
-  "tareas": [{"quien": "nombre o letra del hablante, o 'Sin asignar'", "que": "tarea o acuerdo", "cuando": "fecha/plazo si se menciona, si no null"}],
-  "por_hablante": [{"hablante": "letra exacta (A, B…)", "nombre_sugerido": "nombre real si se deduce de la conversación, si no null", "aportes": ["lo más importante que dijo esta persona"], "animo": "estado de ánimo en 1-3 palabras", "emoji": "un emoji de gato que represente su ánimo (😺😸😹😻😼😽🙀😿😾🐱)"}],
+  "tareas": [{"quien": "letra del hablante responsable, un nombre, o 'Sin asignar'", "que": "tarea", "cuando": "fecha/plazo si se menciona, si no null"}],
+  "por_hablante": [{"hablante": "letra exacta (A, B…)", "nombre_sugerido": "nombre real deducido o null", "confianza": "alta|media|baja", "pista": "por qué crees que es esa persona, en una frase", "aportes": ["lo más importante que dijo esta persona"], "animo": "estado de ánimo en 1-3 palabras", "emoji": "un emoji de gato que represente su ánimo (😺😸😹😻😼😽🙀😿😾🐱)"}],
   "animo_general": {"etiqueta": "1-3 palabras", "emoji": "emoji de gato", "explicacion": "1-2 frases explicando el tono general"},
-  "temas": ["etiqueta corta", "..."]${multipart ? ',\n  "mapa_hablantes": {"A": "A", "C": "B"}' : ''}
+  "temas": ["etiqueta corta de 1-2 palabras", "..."]${extras.map(e => `,\n  "${e.key}": ${e.schema}`).join('')}${multipart ? ',\n  "mapa_hablantes": {"A": "A", "C": "B"}' : ''}
 }
 
 El ánimo se deduce del texto (palabras, tono, interrupciones, risas marcadas). Sé honesto si no hay suficiente información.
 
 TRANSCRIPCIÓN:
-${transcriptText(note)}`;
+${transcriptText(note, 400000, true)}`;
     const raw = await generate({ system, contents: [{ role: 'user', parts: [{ text: prompt }] }], json: true, maxTokens: 16384, onStatus });
     return parseJSON(raw);
   }

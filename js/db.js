@@ -44,7 +44,8 @@ const DB = (() => {
       const db = await open();
       return reqP(db.transaction('notes').objectStore('notes').get(id));
     },
-    saveNote(note) { return tx('notes', 'readwrite', s => s.put(note)); },
+    saveNote(note) { note.updatedAt = Date.now(); return tx('notes', 'readwrite', s => s.put(note)); },
+    putNoteRaw(note) { return tx('notes', 'readwrite', s => s.put(note)); },
     async deleteNote(id) {
       await tx('notes', 'readwrite', s => s.delete(id));
       await tx('audio', 'readwrite', s => s.delete(id));
@@ -72,4 +73,18 @@ const Settings = {
     localStorage.setItem('noticat.settings', JSON.stringify(s));
     return s;
   },
+};
+
+// Personas que Carlo ya ha identificado (para sugerir y deducir nombres en notas nuevas).
+const People = {
+  all() {
+    const p = Settings.get().people || {};
+    return Object.entries(p).sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  },
+  add(names) {
+    const p = { ...(Settings.get().people || {}) };
+    for (const n of names) { const k = String(n || '').trim(); if (k && !/^hablante [a-z]$/i.test(k)) p[k] = (p[k] || 0) + 1; }
+    Settings.set({ people: p });
+  },
+  owner() { return Settings.get().ownerName || 'Carlo'; },
 };

@@ -1,8 +1,8 @@
 // Service worker: permite abrir Noticat sin conexión (grabar funciona offline; transcribir necesita internet).
-const CACHE = 'noticat-v3';
+const CACHE = 'noticat-v4';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
-  'js/db.js', 'js/ai.js', 'js/pdf.js', 'js/app.js', 'vendor/jspdf.umd.min.js',
+  'js/kinds.js', 'js/db.js', 'js/ai.js', 'js/pdf.js', 'js/app.js', 'vendor/jspdf.umd.min.js',
   'icons/cat.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 self.addEventListener('install', e => {
